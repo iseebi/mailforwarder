@@ -40,6 +40,7 @@ class AppContainer {
       this.forwardingUseCase = new ForwardingUseCaseImplementation(
         this.getForwardingRepository(),
         this.getAccountsRepository(),
+        constants.delivery.mode,
       );
     }
     return this.forwardingUseCase;
@@ -54,6 +55,7 @@ class AppContainer {
         this.getReceiverDatastore(),
         constants.tables.forwardingTableName,
         constants.queue.forwardingQueueUrl,
+        constants.queue.deliveryQueueUrl,
         constants.receiveBucketName,
       );
     }
@@ -92,7 +94,8 @@ class AppContainer {
 
   public getQueueDatastore(): QueueDatastore {
     if (!this.queueDatastore) {
-      const sqs = new SQS();
+      // ForwardMailHandler は NAT のない VPC で動き、外へは IPv6 でしか出られないので、デュアルスタックのエンドポイントを使う
+      const sqs = new SQS({ useDualstackEndpoint: true });
       this.queueDatastore = new QueueDatastoreImplementation(sqs);
     }
     return this.queueDatastore;

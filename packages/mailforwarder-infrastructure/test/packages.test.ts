@@ -12,7 +12,15 @@ const baseProps = {
   mailReceiverGoogleWorkloadCredentialConfig: "",
 };
 
-const synth = (extra: Partial<{ alarmNotifyUrl: string }> = {}) => {
+type ExtraProps = Partial<{
+  mailReceiverUrl: string;
+  alarmNotifyUrl: string;
+  deliveryMode: string;
+  deliveryDaemonGoogleSubject: string;
+  deliveryDaemonGoogleAudience: string;
+}>;
+
+const synth = (extra: ExtraProps = {}) => {
   const app = new cdk.App();
   const stack = new PackagesStack(app, "TestStack", { ...baseProps, ...extra });
   return Template.fromStack(stack);
@@ -75,5 +83,125 @@ describe("DLQ アラーム", () => {
       Environment: { Variables: Match.objectLike({ ALARM_NOTIFY_URL: "https://notify.example.invalid" }) },
     });
     template.resourceCountIs("AWS::SNS::Subscription", 2);
+  });
+});
+
+describe("DeliveryQueue", () => {
+  const findLogicalId = (template: Template, prefix: string) => {
+    const id = Object.keys(template.findResources("AWS::SQS::Queue")).find((key) => key.startsWith(prefix));
+    if (!id) {
+      assert.fail(`${prefix} がない`);
+    }
+    return id;
+  };
+
+  test("保持期間14日、ロングポーリング、DLQ(maxReceiveCount 5)で作られる", () => {
+    const template = synth();
+    const dlqLogicalId = findLogicalId(template, "DeliveryDeadLetterQueue");
+    const queues = template.findResources("AWS::SQS::Queue");
+    assert.equal(queues[dlqLogicalId].Properties.MessageRetentionPeriod, 14 * 24 * 60 * 60);
+    template.hasResourceProperties("AWS::SQS::Queue", {
+      MessageRetentionPeriod: 14 * 24 * 60 * 60,
+      ReceiveMessageWaitTimeSeconds: 20,
+      VisibilityTimeout: 300,
+      RedrivePolicy: {
+        deadLetterTargetArn: { "Fn::GetAtt": [dlqLogicalId, "Arn"] },
+        maxReceiveCount: 5,
+      },
+    });
+  });
+
+  test("DLQ ごとにアラームがある", () => {
+    synth().resourceCountIs("AWS::CloudWatch::Alarm", 3);
+  });
+
+  test("完了通知のキューを Lambda が読み、失敗したメッセージだけを返す", () => {
+    const template = synth();
+    const functions = template.findResources("AWS::Lambda::Function");
+    const handlerId = Object.keys(functions).find(
+      (id) => functions[id].Properties.Handler === "index.deliveryCompletedHandler",
+    );
+    if (!handlerId) {
+      assert.fail("deliveryCompletedHandler がない");
+    }
+    template.hasResourceProperties("AWS::Lambda::EventSourceMapping", {
+      FunctionName: { Ref: handlerId },
+      EventSourceArn: { "Fn::GetAtt": [Match.stringLikeRegexp("^DeliveryCompletionQueue"), "Arn"] },
+      FunctionResponseTypes: ["ReportBatchItemFailures"],
+    });
+  });
+
+  test("Lambda にキューの URL と配送の方式が渡る", () => {
+    const template = synth({ deliveryMode: "both" });
+    template.hasResourceProperties("AWS::Lambda::Function", {
+      Handler: "index.forwardMailTopicHandler",
+      Environment: {
+        Variables: Match.objectLike({
+          DELIVERY_MODE: "both",
+          SQS_DELIVERY_QUEUE_URL: { Ref: Match.stringLikeRegexp("^DeliveryQueue") },
+        }),
+      },
+    });
+  });
+
+  test("配送の方式の既定は post", () => {
+    synth().hasResourceProperties("AWS::Lambda::Function", {
+      Handler: "index.forwardMailTopicHandler",
+      Environment: { Variables: Match.objectLike({ DELIVERY_MODE: "post" }) },
+    });
+  });
+
+  test("queue なら MAIL_RECEIVER_URL がなくてもよい", () => {
+    synth({ deliveryMode: "queue", mailReceiverUrl: "" });
+    assert.throws(() => synth({ deliveryMode: "post", mailReceiverUrl: "" }), /MAIL_RECEIVER_URL/);
+  });
+
+  test("不明な配送の方式は受け付けない", () => {
+    assert.throws(() => synth({ deliveryMode: "pull" }), /DELIVERY_MODE/);
+  });
+});
+
+describe("配送デーモン用のロール", () => {
+  test("Google のサブジェクトがなければ作らない", () => {
+    const template = synth();
+    const roles = Object.keys(template.findResources("AWS::IAM::Role"));
+    assert.equal(roles.some((id) => id.startsWith("DeliveryDaemonRole")), false);
+  });
+
+  test("Google のサービスアカウントだけを信頼し、必要な権限だけを持つ", () => {
+    const template = synth({ deliveryDaemonGoogleSubject: "123456789012345678901", deliveryDaemonGoogleAudience: "aud-test" });
+    template.hasResourceProperties("AWS::IAM::Role", {
+      AssumeRolePolicyDocument: {
+        Statement: [
+          {
+            Action: "sts:AssumeRoleWithWebIdentity",
+            Effect: "Allow",
+            Principal: { Federated: "accounts.google.com" },
+            Condition: {
+              StringEquals: {
+                "accounts.google.com:aud": "123456789012345678901",
+                "accounts.google.com:sub": "123456789012345678901",
+                "accounts.google.com:oaud": "aud-test",
+              },
+            },
+          },
+        ],
+      },
+    });
+    const policies = template.findResources("AWS::IAM::Policy");
+    const daemonPolicy = Object.entries(policies).find(([id]) => id.startsWith("DeliveryDaemonRole"));
+    if (!daemonPolicy) {
+      assert.fail("DeliveryDaemonRole のポリシーがない");
+    }
+    const actions = (daemonPolicy[1].Properties.PolicyDocument.Statement as Array<{ Action: string | string[] }>)
+      .flatMap((statement) => (Array.isArray(statement.Action) ? statement.Action : [statement.Action]));
+    for (const action of ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:SendMessage", "s3:GetObject*"]) {
+      assert.ok(actions.includes(action), `${action} がない`);
+    }
+    assert.equal(actions.some((action) => action.startsWith("dynamodb:")), false, "DynamoDB の権限は持たない");
+    const statements = daemonPolicy[1].Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>;
+    const send = statements.find((statement) => [statement.Action].flat().includes("sqs:SendMessage"));
+    assert.deepEqual(send?.Resource, { "Fn::GetAtt": [Object.keys(template.findResources("AWS::SQS::Queue")).find((id) => id.startsWith("DeliveryCompletionQueue")), "Arn"] });
+    template.hasOutput("DeliveryDaemonRoleArn", {});
   });
 });
