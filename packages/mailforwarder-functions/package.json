@@ -1,6 +1,6 @@
 {
   "name": "mailforwarder-functions",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "",
   "author": "",
   "homepage": "",
@@ -17,7 +17,8 @@
     "build": "webpack --mode=production",
     "deploy-ci": "npm run build",
     "lint": "eslint 'src/**/*.{js,jsx,ts,tsx}'",
-    "lint:fix": "eslint --fix 'src/**/*.{js,jsx,ts,tsx}' && prettier --write --loglevel=warn 'src/**/*.{js,jsx,ts,tsx}'"
+    "lint:fix": "eslint --fix 'src/**/*.{js,jsx,ts,tsx}' && prettier --write --loglevel=warn 'src/**/*.{js,jsx,ts,tsx}'",
+    "test": "node --require ts-node/register --test test/*.test.ts"
   },
   "devDependencies": {
     "@eslint/compat": "^2.0.2",
@@ -35,6 +36,7 @@
     "hard-source-webpack-plugin": "~0.13.1",
     "prettier": "^2.5.1",
     "ts-loader": "~9.2.7",
+    "ts-node": "^10.9.2",
     "typescript": "^5.9.3",
     "webpack": "^5.92.1",
     "webpack-cli": "^5.1.4",

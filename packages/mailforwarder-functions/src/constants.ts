@@ -1,3 +1,19 @@
+import { DeliveryMode } from "./models";
+
+const parseDeliveryMode = (value: string | undefined): DeliveryMode => {
+  switch (value) {
+    case undefined:
+    case "":
+    case DeliveryMode.Post:
+      return DeliveryMode.Post;
+    case DeliveryMode.Queue:
+    case DeliveryMode.Both:
+      return value;
+    default:
+      throw new Error(`Unknown DELIVERY_MODE: ${value}`);
+  }
+};
+
 const constants = {
   tables: {
     forwardingTableName: process.env.DDB_FORWARDING_TABLE_NAME || "",
@@ -7,8 +23,10 @@ const constants = {
   },
   queue: {
     forwardingQueueUrl: process.env.SQS_FORWARDING_QUEUE_URL || "",
+    deliveryQueueUrl: process.env.SQS_DELIVERY_QUEUE_URL || "",
   },
   delivery: {
+    mode: parseDeliveryMode(process.env.DELIVERY_MODE),
     url: process.env.MAIL_RECEIVER_URL || "",
     authorization: process.env.MAIL_RECEIVER_AUTH || "",
     authorizationHeader: process.env.MAIL_RECEIVER_AUTH_HEADER || "",
