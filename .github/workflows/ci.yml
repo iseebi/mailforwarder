@@ -1,0 +1,49 @@
+name: CI
+
+# PR でのテストと cdk synth まで。デプロイはこのワークフローでは行わない。
+# pull_request_target とセルフホストランナーは使わない(フォークからの PR でもシークレットや自前の環境に触れさせないため)。
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint --workspace mailforwarder-functions
+
+      - name: Build
+        run: npm run build
+
+      - name: Test
+        run: npm test
+
+      - name: cdk synth
+        working-directory: packages/mailforwarder-infrastructure
+        env:
+          # synth に必要なダミー値
+          MAIL_RECEIVER_URL: https://receiver.example.invalid/deliver
+          ALARM_NOTIFY_URL: https://notify.example.invalid
+          CDK_DISABLE_CLI_TELEMETRY: "true"
+        run: npx cdk synth --quiet
