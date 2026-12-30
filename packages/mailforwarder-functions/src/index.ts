@@ -2,7 +2,7 @@ import { Context, SESMessage, SNSEvent, SQSBatchResponse, SQSEvent } from "aws-l
 import * as fs from "fs";
 import { formatAlarmMessage, postNotificationAsync } from "./alarm/notify";
 import AppContainer from "./container";
-import { Forwarding } from "./models";
+import { DeliveryCompletion, Forwarding } from "./models";
 
 const container = new AppContainer();
 
@@ -38,6 +38,30 @@ export const forwardMailTopicHandler = async (event: SQSEvent, _context: Context
     }
     const record = event.Records[index];
     console.error(`[${record.messageId}] forwarding failed`, result.reason);
+    return [{ itemIdentifier: record.messageId }];
+  });
+  return { batchItemFailures };
+};
+
+/**
+ * DeliveryCompletionQueue のハンドラ。受信側が配送を終えたメールを completed にする。
+ */
+export const deliveryCompletedHandler = async (event: SQSEvent, _context: Context): Promise<SQSBatchResponse> => {
+  const results = await Promise.allSettled(
+    event.Records.map(async (e) => {
+      const completion = JSON.parse(e.body) as DeliveryCompletion;
+      if (!completion.forwardingId) {
+        throw new Error("forwardingId is missing");
+      }
+      await container.getForwardingUseCase().handleDeliveryCompletedAsync(completion.forwardingId);
+    }),
+  );
+  const batchItemFailures = results.flatMap((result, index) => {
+    if (result.status === "fulfilled") {
+      return [];
+    }
+    const record = event.Records[index];
+    console.error(`[${record.messageId}] delivery completion failed`, result.reason);
     return [{ itemIdentifier: record.messageId }];
   });
   return { batchItemFailures };
