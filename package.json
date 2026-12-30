@@ -5,7 +5,8 @@
   "main": "index.js",
   "scripts": {
     "build": "npm run build --workspaces",
-    "deploy-ci": "npm run deploy-ci --workspaces"
+    "deploy-ci": "npm run deploy-ci --workspaces",
+    "test": "npm run test --workspaces --if-present"
   },
   "author": "Nobuhiro Ito",
   "license": "ISC",

@@ -10,6 +10,7 @@ new PackagesStack(app, 'MailForwarderStack', {
   mailReceiverAuthorizationHeader: process.env.MAIL_RECEIVER_AUTH_HEADER || "",
   mailReceiverGoogleWorkloadAuthorizationEnabled: process.env.MAIL_RECEIVER_GOOGLE_AUTHORIZATION_ENABLED || "",
   mailReceiverGoogleWorkloadCredentialConfig: process.env.MAIL_RECEIVER_GOOGLE_WORKLOAD_CREDENTIAL_CONFIG || "",
+  alarmNotifyUrl: process.env.ALARM_NOTIFY_URL || "",
 
   /* If you don't specify 'env', this stack will be environment-agnostic.
    * Account/Region-dependent features and context lookups will not work,

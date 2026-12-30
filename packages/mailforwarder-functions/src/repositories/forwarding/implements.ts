@@ -57,9 +57,10 @@ class ForwardingRepositoryImplementation implements ForwardingRepository {
       await this.markCompletedAsync(forwarding.forwardingId);
       return true;
     } catch (e) {
+      // status は received のまま残し、例外を投げて SQS に再配送させる。
+      // maxReceiveCount を超えたメッセージは DLQ に移る。
       console.error(`[${forwarding.forwardingId}] API call failed`, e);
-      await this.markFailedAsync(forwarding.forwardingId);
-      return false;
+      throw e;
     }
   }
 
