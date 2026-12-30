@@ -204,4 +204,30 @@ describe("配送デーモン用のロール", () => {
     assert.deepEqual(send?.Resource, { "Fn::GetAtt": [Object.keys(template.findResources("AWS::SQS::Queue")).find((id) => id.startsWith("DeliveryCompletionQueue")), "Arn"] });
     template.hasOutput("DeliveryDaemonRoleArn", {});
   });
+
+  test("カンマ区切りの複数のサービスアカウントを、それぞれ別の文で信頼する", () => {
+    const template = synth({ deliveryDaemonGoogleSubject: "111111111111111111111, 222222222222222222222" });
+    const roles = template.findResources("AWS::IAM::Role");
+    const role = Object.entries(roles).find(([id]) => id.startsWith("DeliveryDaemonRole"));
+    if (!role) {
+      assert.fail("DeliveryDaemonRole がない");
+    }
+    const statements = role[1].Properties.AssumeRolePolicyDocument.Statement as Array<{
+      Condition: { StringEquals: Record<string, string> };
+    }>;
+    assert.deepEqual(
+      statements.map((statement) => [
+        statement.Condition.StringEquals["accounts.google.com:aud"],
+        statement.Condition.StringEquals["accounts.google.com:sub"],
+      ]),
+      [
+        ["111111111111111111111", "111111111111111111111"],
+        ["222222222222222222222", "222222222222222222222"],
+      ],
+    );
+  });
+
+  test("数字でないサブジェクトは受け付けない", () => {
+    assert.throws(() => synth({ deliveryDaemonGoogleSubject: "io@example.iam.gserviceaccount.com" }), /numeric/);
+  });
 });
