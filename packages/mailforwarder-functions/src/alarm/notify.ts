@@ -1,5 +1,3 @@
-import { ReceiverDatastoreAuthorizationPlugin } from "../datastore/receiver";
-
 interface CloudWatchAlarmMessage {
   AlarmName?: string;
   AlarmDescription?: string | null;
@@ -43,18 +41,14 @@ export const formatAlarmMessage = (subject: string | undefined, rawMessage: stri
   return lines.join("\n").slice(0, 1900);
 };
 
-export const postNotificationAsync = async (
-  url: string,
-  content: string,
-  plugins: ReceiverDatastoreAuthorizationPlugin[],
-): Promise<void> => {
-  let headers: Record<string, string> = { "content-type": "application/json" };
-  for (const plugin of plugins) {
-    headers = await plugin.interceptRequestHeadersAsync(url, headers);
-  }
+/**
+ * Discord の Webhook URL に {content} を POST する。
+ * Webhook URL 自体が秘密の値なので、認証ヘッダーは付けない。
+ */
+export const postNotificationAsync = async (url: string, content: string): Promise<void> => {
   const response = await fetch(url, {
     method: "POST",
-    headers,
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ content }),
   });
   if (!response.ok) {

@@ -250,7 +250,7 @@ export class PackagesStack extends Stack {
     deadLetterAlarm.addOkAction(new cloudwatchActions.SnsAction(alarmTopic));
 
     if (alarmNotifyUrl) {
-      // Google の ID トークンを取るために、配送用と同じロール(WIF の信頼先)を使う
+      // 通知先は Discord の Webhook URL(ALARM_NOTIFY_URL)
       const alarmNotifyFunction = new lambda.Function(this, "AlarmNotifyHandler", {
         runtime: lambda.Runtime.NODEJS_24_X,
         code,
