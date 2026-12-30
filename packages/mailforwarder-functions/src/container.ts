@@ -118,13 +118,6 @@ class AppContainer {
     return this.receiverDatastore;
   }
 
-  /**
-   * 通知など、配送以外の HTTP 呼び出しで使う認証プラグイン。
-   * GoogleIAMAuthorizationPlugin はトークンを1つだけキャッシュするので、配送用とは別のインスタンスを返す。
-   */
-  public createAuthorizationPlugins(): ReceiverDatastoreAuthorizationPlugin[] {
-    return this.receiverDatastorePlugins();
-  }
 
   private receiverDatastorePlugins(): ReceiverDatastoreAuthorizationPlugin[] {
     const result: ReceiverDatastoreAuthorizationPlugin[] = [];

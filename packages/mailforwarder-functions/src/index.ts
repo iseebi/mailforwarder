@@ -52,9 +52,9 @@ export const alarmNotifyHandler = async (event: SNSEvent, _context: Context): Pr
     console.warn("ALARM_NOTIFY_URL is not set");
     return;
   }
-  const plugins = container.createAuthorizationPlugins();
   for (const record of event.Records) {
     const content = formatAlarmMessage(record.Sns.Subject, record.Sns.Message);
-    await postNotificationAsync(url, content, plugins);
+    await postNotificationAsync(url, content);
+    console.log(`Posted alarm notification: ${content.split("\n")[0]}`);
   }
 };

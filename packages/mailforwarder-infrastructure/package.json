@@ -1,6 +1,6 @@
 {
   "name": "mailforwarder-infrastructure",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "bin": {
     "packages": "bin/packages.js"
   },
