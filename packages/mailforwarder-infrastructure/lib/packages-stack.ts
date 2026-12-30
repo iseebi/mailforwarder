@@ -27,7 +27,7 @@ interface PackageStackProps {
   deliveryMode?: string;
   /**
    * 配送デーモンが AssumeRoleWithWebIdentity に使う Google サービスアカウントの一意の ID(数字)。
-   * 空なら配送デーモン用のロールを作らない
+   * カンマ区切りで複数指定できる(複数のホストでデーモンを動かすとき)。空なら配送デーモン用のロールを作らない
    */
   deliveryDaemonGoogleSubject?: string;
   /** 配送デーモンが取得する Google ID トークンの audience。空なら既定値 */
@@ -49,7 +49,15 @@ export class PackagesStack extends Stack {
     if (deliveryMode !== "queue" && !mailReceiverUrl) {
       throw new Error("MAIL_RECEIVER_URL Required.");
     }
-    const deliveryDaemonGoogleSubject = props?.deliveryDaemonGoogleSubject || "";
+    const deliveryDaemonGoogleSubjects = (props?.deliveryDaemonGoogleSubject || "")
+      .split(",")
+      .map((subject) => subject.trim())
+      .filter((subject) => subject !== "");
+    for (const subject of deliveryDaemonGoogleSubjects) {
+      if (!/^\d+$/.test(subject)) {
+        throw new Error(`DELIVERY_DAEMON_GOOGLE_SUBJECT must be numeric unique IDs: ${subject}`);
+      }
+    }
     const deliveryDaemonGoogleAudience = props?.deliveryDaemonGoogleAudience || DEFAULT_DELIVERY_DAEMON_AUDIENCE;
     const mailReceiverAuthorization = props?.mailReceiverAuthorization || "";
     const mailReceiverAuthorizationHeader = props?.mailReceiverAuthorizationHeader || "";
@@ -339,17 +347,28 @@ export class PackagesStack extends Stack {
 
     // Delivery daemon
     // 受信側のデーモンは、GCE のメタデータサーバーから取った Google ID トークンでこのロールを引き受ける
-    if (deliveryDaemonGoogleSubject) {
-      const deliveryDaemonRole = new iam.Role(this, "DeliveryDaemonRole", {
-        assumedBy: new iam.WebIdentityPrincipal("accounts.google.com", {
+    if (deliveryDaemonGoogleSubjects.length > 0) {
+      // サービスアカウントごとに信頼の文を分け、aud と sub が同じサービスアカウントの組でだけ引き受けられるようにする
+      const googlePrincipal = (subject: string) =>
+        new iam.WebIdentityPrincipal("accounts.google.com", {
           StringEquals: {
             // accounts.google.com:aud は ID トークンの azp(サービスアカウントの一意の ID)、oaud は aud
-            "accounts.google.com:aud": deliveryDaemonGoogleSubject,
-            "accounts.google.com:sub": deliveryDaemonGoogleSubject,
+            "accounts.google.com:aud": subject,
+            "accounts.google.com:sub": subject,
             "accounts.google.com:oaud": deliveryDaemonGoogleAudience,
           },
-        }),
+        });
+      const [firstSubject, ...otherSubjects] = deliveryDaemonGoogleSubjects;
+      const deliveryDaemonRole = new iam.Role(this, "DeliveryDaemonRole", {
+        assumedBy: googlePrincipal(firstSubject),
       });
+      for (const subject of otherSubjects) {
+        deliveryDaemonRole.assumeRolePolicy?.addStatements(new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ["sts:AssumeRoleWithWebIdentity"],
+          principals: [googlePrincipal(subject)],
+        }));
+      }
       deliveryQueue.grantConsumeMessages(deliveryDaemonRole);
       deliveryCompletionQueue.grantSendMessages(deliveryDaemonRole);
       receiveBucket.grantRead(deliveryDaemonRole);
