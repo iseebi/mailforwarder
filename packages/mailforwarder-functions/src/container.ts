@@ -94,8 +94,9 @@ class AppContainer {
 
   public getQueueDatastore(): QueueDatastore {
     if (!this.queueDatastore) {
-      // ForwardMailHandler は NAT のない VPC で動き、外へは IPv6 でしか出られないので、デュアルスタックのエンドポイントを使う
-      const sqs = new SQS({ useDualstackEndpoint: true });
+      // ForwardMailHandler は NAT のない VPC で動き、外へは IPv6 でしか出られないので、デュアルスタックのエンドポイントを使う。
+      // 既定ではキューの URL のホスト(IPv4 だけの sqs.<region>.amazonaws.com)に送ってしまうので、useQueueUrlAsEndpoint を外す
+      const sqs = new SQS({ useDualstackEndpoint: true, useQueueUrlAsEndpoint: false });
       this.queueDatastore = new QueueDatastoreImplementation(sqs);
     }
     return this.queueDatastore;
