@@ -1,4 +1,6 @@
 import { Duration, Stack, StackProps } from "aws-cdk-lib";
+import * as cloudwatch from "aws-cdk-lib/aws-cloudwatch";
+import * as cloudwatchActions from "aws-cdk-lib/aws-cloudwatch-actions";
 import * as iam from "aws-cdk-lib/aws-iam";
 import * as lambda from "aws-cdk-lib/aws-lambda";
 import { ApplicationLogLevel, LoggingFormat } from "aws-cdk-lib/aws-lambda";
@@ -7,6 +9,7 @@ import * as s3 from "aws-cdk-lib/aws-s3";
 import * as ses from "aws-cdk-lib/aws-ses";
 import * as sesActions from "aws-cdk-lib/aws-ses-actions";
 import * as sns from "aws-cdk-lib/aws-sns";
+import * as snsSubscriptions from "aws-cdk-lib/aws-sns-subscriptions";
 import * as sqs from "aws-cdk-lib/aws-sqs";
 import * as ddb from "aws-cdk-lib/aws-dynamodb";
 import * as ec2 from "aws-cdk-lib/aws-ec2";
@@ -18,6 +21,8 @@ interface PackageStackProps {
   mailReceiverAuthorizationHeader: string;
   mailReceiverGoogleWorkloadAuthorizationEnabled: string;
   mailReceiverGoogleWorkloadCredentialConfig: string;
+  /** DLQ アラームの転送先(notify の URL)。空なら転送用の Lambda を作らない */
+  alarmNotifyUrl?: string;
 }
 
 export class PackagesStack extends Stack {
@@ -32,6 +37,7 @@ export class PackagesStack extends Stack {
     const mailReceiverAuthorizationHeader = props?.mailReceiverAuthorizationHeader || "";
     const mailReceiverGoogleWorkloadAuthorizationEnabled = Boolean(props?.mailReceiverGoogleWorkloadAuthorizationEnabled);
     const mailReceiverGoogleWorkloadCredentialConfig = props?.mailReceiverGoogleWorkloadCredentialConfig || "";
+    const alarmNotifyUrl = props?.alarmNotifyUrl || "";
     if (mailReceiverGoogleWorkloadAuthorizationEnabled) {
       if (!mailReceiverGoogleWorkloadCredentialConfig) {
         throw new Error("MAIL_RECEIVER_GOOGLE_WORKLOAD_CREDENTIAL_CONFIG Required when Google Authorization is enabled.");
@@ -110,7 +116,18 @@ export class PackagesStack extends Stack {
     };
 
     // queue
-    const forwardingQueue = new sqs.Queue(this, "ForwardingQueue")
+    // 配送に失敗したメッセージの退避先。標準キューの DLQ では、保持期間は元のキューに積まれた時刻から数える
+    const forwardingDeadLetterQueue = new sqs.Queue(this, "ForwardingDeadLetterQueue", {
+      retentionPeriod: Duration.days(14),
+    });
+    const forwardingQueue = new sqs.Queue(this, "ForwardingQueue", {
+      // 再試行の間隔。maxReceiveCount 5 回で、DLQ に移るまでおよそ25分
+      visibilityTimeout: Duration.minutes(5),
+      deadLetterQueue: {
+        queue: forwardingDeadLetterQueue,
+        maxReceiveCount: 5,
+      },
+    });
     forwardingQueue.grantConsumeMessages(functionRole);
     forwardingQueue.grantSendMessages(functionRole);
     const queueNameEnvironments = {
@@ -212,7 +229,41 @@ export class PackagesStack extends Stack {
       action: "lambda:InvokeFunction",
       sourceArn: forwardingQueue.queueArn
     });
-    forwardMailFunction.addEventSource(new lambdaEvents.SqsEventSource(forwardingQueue))
+    forwardMailFunction.addEventSource(new lambdaEvents.SqsEventSource(forwardingQueue, {
+      reportBatchItemFailures: true,
+    }));
+
+    // DLQ monitoring
+    const alarmTopic = new sns.Topic(this, "AlarmTopic");
+    const deadLetterAlarm = new cloudwatch.Alarm(this, "ForwardingDeadLetterQueueAlarm", {
+      alarmDescription: "ForwardingQueue の DLQ にメッセージが滞留しています",
+      metric: forwardingDeadLetterQueue.metricApproximateNumberOfMessagesVisible({
+        period: Duration.minutes(5),
+        statistic: cloudwatch.Stats.MAXIMUM,
+      }),
+      threshold: 1,
+      evaluationPeriods: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+      treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
+    });
+    deadLetterAlarm.addAlarmAction(new cloudwatchActions.SnsAction(alarmTopic));
+    deadLetterAlarm.addOkAction(new cloudwatchActions.SnsAction(alarmTopic));
+
+    if (alarmNotifyUrl) {
+      // Google の ID トークンを取るために、配送用と同じロール(WIF の信頼先)を使う
+      const alarmNotifyFunction = new lambda.Function(this, "AlarmNotifyHandler", {
+        runtime: lambda.Runtime.NODEJS_24_X,
+        code,
+        environment: {
+          ...environment,
+          ALARM_NOTIFY_URL: alarmNotifyUrl,
+        },
+        role: functionRole,
+        handler: "index.alarmNotifyHandler",
+        timeout: Duration.seconds(20),
+      });
+      alarmTopic.addSubscription(new snsSubscriptions.LambdaSubscription(alarmNotifyFunction));
+    }
 
     // Mailbox
     const muaUser = new iam.User(this, "MailForwarder-MUAUser");

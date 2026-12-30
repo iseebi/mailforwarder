@@ -1,5 +1,6 @@
-import { Context, SESMessage, SNSEvent, SQSEvent } from "aws-lambda";
+import { Context, SESMessage, SNSEvent, SQSBatchResponse, SQSEvent } from "aws-lambda";
 import * as fs from "fs";
+import { formatAlarmMessage, postNotificationAsync } from "./alarm/notify";
 import AppContainer from "./container";
 import { Forwarding } from "./models";
 
@@ -19,11 +20,41 @@ export const receiveMailTopicHandler = async (event: SNSEvent, _context: Context
   );
 };
 
-export const forwardMailTopicHandler = async (event: SQSEvent, _context: Context): Promise<void> => {
-  await Promise.all(
+/**
+ * ForwardingQueue のハンドラ。
+ * イベントソースで ReportBatchItemFailures を有効にしているので、失敗したメッセージだけを返し、
+ * 成功したメッセージは SQS から削除させる。
+ */
+export const forwardMailTopicHandler = async (event: SQSEvent, _context: Context): Promise<SQSBatchResponse> => {
+  const results = await Promise.allSettled(
     event.Records.map(async (e) => {
       const forwarding = JSON.parse(e.body) as Forwarding;
       await container.getForwardingUseCase().handleForwardEventAsync(forwarding);
     }),
   );
+  const batchItemFailures = results.flatMap((result, index) => {
+    if (result.status === "fulfilled") {
+      return [];
+    }
+    const record = event.Records[index];
+    console.error(`[${record.messageId}] forwarding failed`, result.reason);
+    return [{ itemIdentifier: record.messageId }];
+  });
+  return { batchItemFailures };
+};
+
+/**
+ * CloudWatch アラーム(SNS)を通知先に転送するハンドラ。ALARM_NOTIFY_URL を設定したときだけデプロイされる。
+ */
+export const alarmNotifyHandler = async (event: SNSEvent, _context: Context): Promise<void> => {
+  const url = process.env.ALARM_NOTIFY_URL;
+  if (!url) {
+    console.warn("ALARM_NOTIFY_URL is not set");
+    return;
+  }
+  const plugins = container.createAuthorizationPlugins();
+  for (const record of event.Records) {
+    const content = formatAlarmMessage(record.Sns.Subject, record.Sns.Message);
+    await postNotificationAsync(url, content, plugins);
+  }
 };
